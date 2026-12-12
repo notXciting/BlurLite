@@ -34,8 +34,6 @@ analytics. The app does not even request the `INTERNET` permission.
   inversion mode.
 - **Manual control** — draw extra areas with a brush, erase with a reveal tool,
   or move and resize any detected box.
-- **Voice disguise** — Deep, High, Robot, and Custom pitch presets with in-app
-  preview for videos.
 - **Local projects** — poster thumbnails, rename, delete, and start over.
   Exports go to `Pictures/BlurLite` or `Movies/BlurLite` only when you tap
   Export.
@@ -48,13 +46,25 @@ Grab the signed APK from the [latest release](../../releases/latest).
 | | |
 |---|---|
 | Package | `com.blurify.lite` |
-| Version | `1.0.0` |
+| Version | `1.2.0` |
 | Minimum Android | 8.0 (API 26) |
 | Architecture | `arm64-v8a` |
-| Size | ~44 MB |
+| Size | ~45 MB |
 
 > The release APK is signed with a local development key so it can be installed
 > directly. Build from source if you prefer to verify or sign it yourself.
+
+## What's new in 1.2.0
+
+- **Video export audio fixed** — exported videos reliably keep their audio
+  track, including sources whose audio codec has to be re-encoded.
+- **Blur follows faces** — video scans now sample exact frames rather than
+  snapping to keyframes, so boxes track motion instead of staying still.
+- **Fewer missed faces** — single-pass video frames no longer get restricted to
+  only the most prominent face.
+- **More robust video export** — byte-buffer decoding replaces the Surface /
+  ImageReader handoff, with a clear message if a device encoder cannot finish.
+- **Removed the voice-change option** and the in-app "Rate this app" prompt.
 
 ## Privacy
 
@@ -134,7 +144,7 @@ $ANDROID_HOME/build-tools/35.0.0/apksigner sign \
 app/src/main/java/com/blurify/lite/
 ├── core/        Project model, rectangle math, Hungarian matching, Kalman smoothing
 ├── detection/   ML Kit face/plate detection, pose segmentation, scan orchestration
-├── media/       Import, decoding, video export, voice processing
+├── media/       Import, decoding, video export, audio handling
 ├── render/      Blur, pixelate, monochrome, solid, emoji and mask rendering
 ├── storage/     Project persistence and preferences
 └── ui/          Main, editor, export, legal, about and share screens

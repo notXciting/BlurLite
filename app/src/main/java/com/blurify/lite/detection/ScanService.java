@@ -154,32 +154,43 @@ public final class ScanService {
         List<TrackGrouper.FrameDets> allFrames = new ArrayList<>();
         long totalSamples = Math.max(1, duration / interval);
         long sample = 0;
-        for (long t = 0; t < duration; t += interval) {
-            checkCancelled(cancelled);
-            Bitmap frame = MediaUtil.grabFrame(video, t, maxDim);
-            if (frame == null) continue;
-            TrackGrouper.FrameDets fd = new TrackGrouper.FrameDets(t);
-            try {
-                if (faces) {
-                    for (Detectors.Det d : Detectors.detectFacesRobust(frame, fast, false)) {
-                        fd.dets.add(new TrackGrouper.RawDet(d.rect, d.confidence, d.kind));
+        // Exact frames, not keyframes. OPTION_CLOSEST_SYNC snaps every request
+        // to a keyframe, so all samples inside one GOP carried the same image
+        // while being labelled with different times - tracks then sat still
+        // during playback. One reader is reused for the whole scan so the
+        // exact decode stays cheap.
+        MediaUtil.VideoFrameGrabber grabber = MediaUtil.VideoFrameGrabber.open(video);
+        try {
+            for (long t = 0; t < duration; t += interval) {
+                checkCancelled(cancelled);
+                Bitmap frame = grabber != null ? grabber.frameAt(t, maxDim)
+                        : MediaUtil.grabFrame(video, t, maxDim);
+                if (frame == null) continue;
+                TrackGrouper.FrameDets fd = new TrackGrouper.FrameDets(t);
+                try {
+                    if (faces) {
+                        for (Detectors.Det d : Detectors.detectFacesRobust(frame, fast, false)) {
+                            fd.dets.add(new TrackGrouper.RawDet(d.rect, d.confidence, d.kind));
+                        }
                     }
-                }
-                if (plates) {
-                    for (Detectors.Det d : Detectors.detectPlates(frame)) {
-                        fd.dets.add(new TrackGrouper.RawDet(d.rect, Math.max(0.6f, d.confidence), d.kind));
+                    if (plates) {
+                        for (Detectors.Det d : Detectors.detectPlates(frame)) {
+                            fd.dets.add(new TrackGrouper.RawDet(d.rect, Math.max(0.6f, d.confidence), d.kind));
+                        }
                     }
+                } catch (Exception e) {
+                    // One bad sampled frame must not abort a 10-minute scan.
+                    fd.dets.clear();
+                } finally {
+                    frame.recycle();
                 }
-            } catch (Exception e) {
-                // One bad sampled frame must not abort a 10-minute scan.
-                fd.dets.clear();
-            } finally {
-                frame.recycle();
+                allFrames.add(fd);
+                sample++;
+                int pct = (int) (sample * 85 / Math.max(1, totalSamples));
+                progress(progress, pct, "Scanning video… " + pct + "%");
             }
-            allFrames.add(fd);
-            sample++;
-            int pct = (int) (sample * 85 / Math.max(1, totalSamples));
-            progress(progress, pct, "Scanning video… " + pct + "%");
+        } finally {
+            if (grabber != null) grabber.close();
         }
 
         Result result = new Result();

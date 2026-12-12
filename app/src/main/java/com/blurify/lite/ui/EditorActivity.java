@@ -48,7 +48,6 @@ import com.blurify.lite.core.Models;
 import com.blurify.lite.core.NfRect;
 import com.blurify.lite.detection.ScanService;
 import com.blurify.lite.media.MediaUtil;
-import com.blurify.lite.media.VoiceProcessor;
 import com.blurify.lite.render.Effects;
 import com.blurify.lite.render.Stickers;
 import com.blurify.lite.storage.Prefs;
@@ -137,10 +136,8 @@ public class EditorActivity extends Activity {
     };
     private boolean updatingSeek = false;
 
-    // voice
-    private VoiceProcessor.SpeechInfo speechInfo;
-    private boolean voiceReady = false;
-    private MediaPlayer previewPlayer;
+    /** Plays the clip's own audio while the rendered frames play. */
+    private MediaPlayer videoAudioPlayer;
 
     private List<ImageView> stripThumbs = new ArrayList<>();
 
@@ -198,7 +195,8 @@ public class EditorActivity extends Activity {
             finish();
         });
         findViewById(R.id.btnExport).setOnClickListener(v -> {
-            saveProject();
+            // Must be on disk before ExportActivity loads it synchronously.
+            saveProjectNow();
             Intent i = new Intent(this, ExportActivity.class);
             i.putExtra("projectId", projectId);
             startActivity(i);
@@ -225,7 +223,6 @@ public class EditorActivity extends Activity {
                 else startPlaying();
             });
             updateTimeLabel();
-            prepVoiceAnalysis();
         }
         if (p.isBatch()) {
             photoStrip.setVisibility(View.VISIBLE);
@@ -330,12 +327,49 @@ public class EditorActivity extends Activity {
         });
     }
 
+    /**
+     * Frames handed out for playback are decoded fresh each frame, while
+     * scrubbing frames are owned by {@link #frameCache}. Free a superseded base
+     * only when the cache does not still own it, otherwise playback leaks one
+     * full-size bitmap per frame.
+     */
+    private void recycleBaseIfUncached(Bitmap oldBase, Bitmap newBase) {
+        if (oldBase == null || oldBase == newBase || oldBase.isRecycled()) return;
+        if (oldBase == previewBitmap) return;
+        synchronized (frameCache) {
+            if (frameCache.containsValue(oldBase)) return;
+        }
+        oldBase.recycle();
+    }
+
     private void setBaseBitmap(Bitmap bmp) {
-        if (!isVideo && baseBitmap != null && baseBitmap != bmp) baseBitmap.recycle();
+        recycleBaseIfUncached(baseBitmap, bmp);
         baseBitmap = bmp;
         maskCache.clear();
         editorView.resetTransform();
         renderPreviewAsync();
+    }
+
+    /**
+     * Reused exact-frame reader for video previews. Keyframe snapping made the
+     * preview freeze until the playhead crossed the next keyframe, and opening
+     * a fresh retriever for every frame is too slow to play back. One retriever
+     * is kept per editor and guarded because playback, scrubbing and prefetch
+     * run on different threads.
+     */
+    private MediaUtil.VideoFrameGrabber previewGrabber;
+    private final Object previewGrabberLock = new Object();
+
+    /** Decode one upright video frame (exact, not keyframe-snapped). */
+    private Bitmap decodeVideoFrame(long tMs, int maxDim) {
+        Bitmap bmp = null;
+        synchronized (previewGrabberLock) {
+            if (previewGrabber == null) {
+                previewGrabber = MediaUtil.VideoFrameGrabber.open(currentMediaFile());
+            }
+            if (previewGrabber != null) bmp = previewGrabber.frameAt(tMs, maxDim);
+        }
+        return bmp;
     }
 
     /** Frame (cached) at time t, upright, capped. Safe on bg threads. */
@@ -343,9 +377,17 @@ public class EditorActivity extends Activity {
         long key = tMs / 100L;
         synchronized (frameCache) {
             Bitmap hit = frameCache.get(key);
-            if (hit != null) return hit;
+            if (hit != null && !hit.isRecycled()) return hit;
         }
-        Bitmap bmp = MediaUtil.grabFrame(currentMediaFile(), tMs, maxDim);
+        Bitmap bmp;
+        if (isVideo) {
+            // Exact frames (not the nearest keyframe) so scrubbing and playback
+            // actually move. Falls back to the keyframe path if unavailable.
+            bmp = decodeVideoFrame(tMs, maxDim);
+            if (bmp == null) bmp = MediaUtil.grabFrame(currentMediaFile(), tMs, maxDim);
+        } else {
+            bmp = MediaUtil.decodePhoto(currentMediaFile(), maxDim);
+        }
         if (bmp == null) return null;
         synchronized (frameCache) {
             frameCache.put(key, bmp);
@@ -353,13 +395,26 @@ public class EditorActivity extends Activity {
         return bmp;
     }
 
+    private void closePreviewGrabber() {
+        synchronized (previewGrabberLock) {
+            if (previewGrabber != null) {
+                previewGrabber.close();
+                previewGrabber = null;
+            }
+        }
+    }
+
     private void loadFrameAtAsync(long t) {
         final int gen = ++loadGen;
         bg.execute(() -> {
+            // Scrubbing queues many of these; skip the decode if a newer
+            // position has already been requested.
+            if (gen != loadGen) return;
             Bitmap bmp = frameAt(t, 1280);
             if (bmp == null) return;
             main.post(() -> {
                 if (gen != loadGen) return;
+                recycleBaseIfUncached(baseBitmap, bmp);
                 baseBitmap = bmp;
                 renderPreviewAsync();
                 prefetchAround(t);
@@ -369,6 +424,7 @@ public class EditorActivity extends Activity {
 
     private void prefetchAround(long t) {
         bg.execute(() -> {
+            if (playing) return; // don't queue decodes behind the playback loop
             long dur = p.media.get(0).durationMs;
             for (long dt : new long[]{-1000, 1000, -2000, 2000}) {
                 long tt = t + dt;
@@ -717,6 +773,17 @@ public class EditorActivity extends Activity {
         bg.execute(() -> {
             try { store.save(snapshot); } catch (Exception ignored) {}
         });
+    }
+
+    /**
+     * Flush queued background saves and write the project synchronously.
+     * ExportActivity loads project.json on the main thread right after this; a
+     * queued async save could otherwise race it and drop the latest edits
+     * (e.g. a just-selected voice effect).
+     */
+    private void saveProjectNow() {
+        try { prefs.saveStyleDefaults(p); } catch (Exception ignored) {}
+        try { store.save(p); } catch (Exception ignored) {}
     }
 
     // ---------------- hint bar ----------------
@@ -1182,8 +1249,6 @@ public class EditorActivity extends Activity {
         }
         addCard(manualCard);
 
-        if (isVideo) buildVoicePanel();
-
         if (panelScroll != null) panelScroll.post(() -> panelScroll.scrollTo(0, keepScroll));
     }
 
@@ -1232,77 +1297,6 @@ public class EditorActivity extends Activity {
         header.addView(titleCol);
         header.addView(btnUndo);
         panelContainer.addView(header);
-    }
-
-    private void buildVoicePanel() {
-        addLabel("Voice");
-        LinearLayout voiceCard = newCard();
-
-        TextView hint = new TextView(this);
-        hint.setText("Disguise the voice so it can't be recognized. Applied to the whole video on export.");
-        hint.setTextSize(12);
-        hint.setTextColor(col(R.color.on_surface_variant));
-        hint.setLineSpacing(0, 1.15f);
-        voiceCard.addView(hint);
-
-        String[] labels = {"Off", "Deep", "High", "Robot", "Custom"};
-        View voiceGrid = segmentGrid(labels, p.voiceEffect.ordinal(), idx -> {
-            pushUndo();
-            p.voiceEffect = Models.VoiceEffect.values()[idx];
-            saveProject();
-            buildPanel();
-        });
-        LinearLayout.LayoutParams voiceGridLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        voiceGridLp.topMargin = dp(12);
-        voiceGrid.setLayoutParams(voiceGridLp);
-        voiceCard.addView(voiceGrid);
-
-        if (p.voiceEffect == Models.VoiceEffect.CUSTOM) {
-            voiceCard.addView(dividerView());
-            voiceCard.addView(sliderBlock(
-                    "Pitch",
-                    "Lower or raise the voice.",
-                    0, 2400, Math.round(p.voicePitchCents) + 1200,
-                    v -> String.format(java.util.Locale.US, "%+d¢", v - 1200),
-                    v -> p.voicePitchCents = v - 1200,
-                    this::pushUndo,
-                    this::saveProject));
-            voiceCard.addView(dividerView());
-            voiceCard.addView(switchRow(
-                    "Robotic",
-                    "Add a metallic, machine-like edge.",
-                    p.voiceRobotic,
-                    checked -> {
-                        pushUndo();
-                        p.voiceRobotic = checked;
-                        saveProject();
-                    }));
-        }
-
-        Button btnPreview = new Button(this);
-        btnPreview.setText("Preview voice");
-        btnPreview.setAllCaps(false);
-        styleTonalButton(btnPreview);
-        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        previewLp.topMargin = dp(14);
-        btnPreview.setLayoutParams(previewLp);
-        btnPreview.setOnClickListener(v -> previewVoice());
-        voiceCard.addView(btnPreview);
-
-        TextView status = new TextView(this);
-        if (!voiceReady) status.setText("Analyzing audio…");
-        else if (speechInfo != null && !speechInfo.hasSpeech) status.setText("No speech found in this video's audio.");
-        else status.setText("Speech found — preview the disguised voice before exporting.");
-        status.setTextSize(12);
-        status.setTextColor(col(R.color.on_surface_variant));
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = dp(8);
-        status.setLayoutParams(statusLp);
-        voiceCard.addView(status);
-        addCard(voiceCard);
     }
 
     // ---------------- settings-sheet components ----------------
@@ -3112,12 +3106,16 @@ public class EditorActivity extends Activity {
         if (currentTimeMs >= duration) currentTimeMs = 0;
         final long startWall = System.currentTimeMillis();
         final long startPos = currentTimeMs;
+        startVideoAudio(startPos);
         new Thread(() -> {
+          final java.util.concurrent.atomic.AtomicBoolean inFlight =
+                  new java.util.concurrent.atomic.AtomicBoolean(false);
           try {
             while (playing && gen == playGen) {
                 long target = startPos + (System.currentTimeMillis() - startWall);
                 if (target >= duration) {
                     main.post(() -> {
+                        if (gen != playGen) return;
                         currentTimeMs = duration;
                         stopPlaying();
                         updateTimeLabel();
@@ -3125,16 +3123,37 @@ public class EditorActivity extends Activity {
                     });
                     break;
                 }
-                Bitmap frame = frameAt(target, 960);
+                if (inFlight.get()) {
+                    // The previous frame is still being applied on the UI
+                    // thread; don't queue another full-size bitmap behind it.
+                    try { Thread.sleep(5); } catch (InterruptedException e) { break; }
+                    continue;
+                }
+                // Exact frames (not keyframes), so the picture actually moves
+                // while playing. Decoded straight into the preview, uncached:
+                // the scrubbing cache is keyed too coarsely for playback.
+                Bitmap frame = decodeVideoFrame(target, 960);
+                if (frame == null) frame = MediaUtil.grabFrame(currentMediaFile(), target, 960);
                 if (frame == null) break;
                 Bitmap effected = renderEffected(frame, target, -1);
-                if (effected == null) break;
+                if (effected == null) { frame.recycle(); break; }
                 final long tt = target;
+                final Bitmap capturedFrame = frame;
+                inFlight.set(true);
                 main.post(() -> {
-                    if (gen != playGen) { effected.recycle(); return; }
+                    inFlight.set(false);
+                    if (gen != playGen) {
+                        effected.recycle();
+                        capturedFrame.recycle();
+                        return;
+                    }
                     currentTimeMs = tt;
-                    baseBitmap = frame;
-                    if (previewBitmap != null) previewBitmap.recycle();
+                    // Overwriting the previous (uncached) playback frame is
+                    // enough: its reference is dropped and GC reclaims it.
+                    // Recycling it here could race a preview render that
+                    // captured the same bitmap.
+                    baseBitmap = capturedFrame;
+                    if (previewBitmap != null && previewBitmap != effected) previewBitmap.recycle();
                     previewBitmap = effected;
                     editorView.setImage(effected);
                     updateOverlayBoxes();
@@ -3154,6 +3173,7 @@ public class EditorActivity extends Activity {
     }
 
     private void stopPlaying() {
+        stopVideoAudio();
         if (!playing) return;
         playing = false;
         playGen++;
@@ -3161,6 +3181,49 @@ public class EditorActivity extends Activity {
             btnPlay.setImageResource(R.drawable.ic_play);
             btnPlay.setContentDescription("Play");
         }
+    }
+
+    /** Play the clip's own audio alongside the rendered frames. Best effort:
+     *  a video without an audio track (or one the device can't decode) simply
+     *  previews silently. */
+    private void startVideoAudio(long fromMs) {
+        stopVideoAudio();
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build());
+            mp.setDataSource(currentMediaFile().getAbsolutePath());
+            mp.setOnErrorListener((m, what, extra) -> {
+                stopVideoAudio();
+                return true;
+            });
+            // prepareAsync + start on the prepared callback: a blocking prepare
+            // on the UI thread both janks the play button and can be reported
+            // as silent if it is torn down before it returns.
+            mp.setOnPreparedListener(m -> {
+                if (videoAudioPlayer != m) return;
+                try {
+                    if (fromMs > 0) m.seekTo((int) Math.min(Integer.MAX_VALUE, fromMs));
+                    m.start();
+                } catch (Exception ignored) {
+                    stopVideoAudio();
+                }
+            });
+            videoAudioPlayer = mp;
+            mp.prepareAsync();
+        } catch (Throwable e) {
+            stopVideoAudio();
+        }
+    }
+
+    private void stopVideoAudio() {
+        MediaPlayer mp = videoAudioPlayer;
+        videoAudioPlayer = null;
+        if (mp == null) return;
+        try { mp.stop(); } catch (Exception ignored) {}
+        try { mp.release(); } catch (Exception ignored) {}
     }
 
     private void updateTimeLabel() {
@@ -3174,109 +3237,24 @@ public class EditorActivity extends Activity {
         return String.format(java.util.Locale.US, "%d:%02d", s / 60, s % 60);
     }
 
-    // ---------------- voice ----------------
-
-    private File origWavFile() {
-        return new File(store.dir(p.id), "audio_orig.wav");
-    }
-
-    private void prepVoiceAnalysis() {
-        bg.execute(() -> {
-            try {
-                File wav = origWavFile();
-                if (!wav.exists() || wav.length() <= 44) {
-                    if (!MediaUtil.hasAudioTrack(currentMediaFile())) {
-                        speechInfo = new VoiceProcessor.SpeechInfo();
-                        speechInfo.hasSpeech = false;
-                        voiceReady = true;
-                        main.post(this::buildPanel);
-                        return;
-                    }
-                    if (!VoiceProcessor.decodeAudioToWav(currentMediaFile(), wav)) {
-                        speechInfo = new VoiceProcessor.SpeechInfo();
-                        voiceReady = true;
-                        main.post(this::buildPanel);
-                        return;
-                    }
-                }
-                speechInfo = VoiceProcessor.analyzeSpeech(wav);
-                voiceReady = true;
-                main.post(this::buildPanel);
-            } catch (Exception e) {
-                voiceReady = true;
-                main.post(this::buildPanel);
-            }
-        });
-    }
-
-    private void previewVoice() {
-        if (p.voiceEffect == Models.VoiceEffect.NONE) {
-            Toast.makeText(this, "Pick a voice effect first (Deep, High, Robot or Custom).",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (!voiceReady) {
-            Toast.makeText(this, "Analyzing audio…", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (speechInfo != null && !speechInfo.hasSpeech) {
-            Toast.makeText(this, "No speech found in this video's audio.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        stopPreviewPlayer();
-        bg.execute(() -> {
-            try {
-                File wav = origWavFile();
-                if (!wav.exists()) {
-                    main.post(() -> Toast.makeText(this, "No speech found in this video's audio.",
-                            Toast.LENGTH_LONG).show());
-                    return;
-                }
-                File out = new File(getCacheDir(), "voice_preview.wav");
-                File made = VoiceProcessor.makePreview(wav, out, p);
-                if (made == null) {
-                    main.post(() -> Toast.makeText(this, "No speech found in this video's audio.",
-                            Toast.LENGTH_LONG).show());
-                    return;
-                }
-                main.post(() -> {
-                    try {
-                        previewPlayer = new MediaPlayer();
-                        previewPlayer.setDataSource(out.getAbsolutePath());
-                        previewPlayer.prepare();
-                        previewPlayer.setOnCompletionListener(mp -> stopPreviewPlayer());
-                        previewPlayer.start();
-                    } catch (Exception e) {
-                        Toast.makeText(this, "Preview failed.", Toast.LENGTH_SHORT).show();
-                    }
-                });
-            } catch (Exception e) {
-                main.post(() -> Toast.makeText(this, "Preview failed.", Toast.LENGTH_SHORT).show());
-            }
-        });
-    }
-
-    private void stopPreviewPlayer() {
-        if (previewPlayer != null) {
-            try { previewPlayer.stop(); } catch (Exception ignored) {}
-            try { previewPlayer.release(); } catch (Exception ignored) {}
-            previewPlayer = null;
-        }
-    }
-
     // ---------------- lifecycle ----------------
 
     @Override protected void onPause() {
         super.onPause();
         stopPlaying();
-        stopPreviewPlayer();
         saveProject();
+        // Free preview frames / decoder resources while the export screen runs
+        // in the same process. Both are recreated on demand when we return.
+        synchronized (frameCache) {
+            frameCache.clear();
+        }
+        closePreviewGrabber();
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
         stopPlaying();
-        stopPreviewPlayer();
+        closePreviewGrabber();
         bg.shutdownNow();
         synchronized (frameCache) {
             for (Bitmap b : frameCache.values()) if (b != null && !b.isRecycled()) b.recycle();

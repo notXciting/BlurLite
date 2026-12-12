@@ -103,6 +103,38 @@ public class CoreTest {
         assertTrue(!track.isActiveAt(5000));
     }
 
+    @Test
+    public void videoSingleSampleTrackIsOnlyActiveNearItsSample() {
+        // Fast video scans may produce a one-sample track; it must not blur
+        // that spot for the whole clip.
+        Models.Track track = new Models.Track(); // scope -1 = video, FACE
+        track.keyframes.add(new Models.Keyframe(3000, new NfRect(0.1f, 0.1f, 0.2f, 0.2f)));
+        assertTrue(track.isActiveAt(2400)); // within the sampling slack
+        assertTrue(track.isActiveAt(3000));
+        assertTrue(track.isActiveAt(3600));
+        assertTrue(!track.isActiveAt(0));
+        assertTrue(!track.isActiveAt(6000));
+    }
+
+    @Test
+    public void manualVideoTrackStaysActiveEverywhere() {
+        Models.Track track = new Models.Track();
+        track.kind = Models.Kind.MANUAL;
+        track.keyframes.add(new Models.Keyframe(3000, new NfRect(0.1f, 0.1f, 0.2f, 0.2f)));
+        assertTrue(track.isActiveAt(0));
+        assertTrue(track.isActiveAt(3000));
+        assertTrue(track.isActiveAt(60_000));
+    }
+
+    @Test
+    public void videoTrackKeepsShortTailAfterLastSample() {
+        Models.Track track = new Models.Track();
+        track.keyframes.add(new Models.Keyframe(0, new NfRect(0.1f, 0.1f, 0.2f, 0.2f)));
+        track.keyframes.add(new Models.Keyframe(2000, new NfRect(0.2f, 0.1f, 0.3f, 0.2f)));
+        assertTrue(track.isActiveAt(2600));
+        assertTrue(!track.isActiveAt(3000));
+    }
+
     private static TrackGrouper.FrameDets frame(long t, NfRect... rects) {
         TrackGrouper.FrameDets f = new TrackGrouper.FrameDets(t);
         for (NfRect r : rects) f.dets.add(new TrackGrouper.RawDet(r, 0.9f, Models.Kind.FACE));

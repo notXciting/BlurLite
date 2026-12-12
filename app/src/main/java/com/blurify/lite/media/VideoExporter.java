@@ -1,9 +1,7 @@
 package com.blurify.lite.media;
 
 import android.graphics.Bitmap;
-import android.graphics.ImageFormat;
 import android.media.Image;
-import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
@@ -64,39 +62,81 @@ public final class VideoExporter {
         File intermediate = new File(tmpDir, "video_only.mp4");
         File audioM4a = new File(tmpDir, "audio.m4a");
         File origWav = new File(tmpDir, "audio_orig.wav");
-        File voicedWav = new File(tmpDir, "audio_voiced.wav");
         boolean hasAudio = MediaUtil.hasAudioTrack(sourceVideo);
         try {
-            File audioForMerge = null;
-            if (hasAudio && p.voiceEffect != Models.VoiceEffect.NONE) {
-                report(progress, 3, "Preparing audio…");
-                if (VoiceProcessor.decodeAudioToWav(sourceVideo, origWav)) {
-                    VoiceProcessor.processFile(origWav, voicedWav,
-                            p.voiceEffect, p.voicePitchCents, p.voiceRobotic);
-                    checkCancelled(cancelled);
-                    report(progress, 10, "Encoding audio…");
-                    VoiceProcessor.encodeWavToFile(voicedWav, audioM4a, cancelled);
-                    audioForMerge = audioM4a;
-                }
-            }
             checkCancelled(cancelled);
             transcodeVideoOnly(sourceVideo, intermediate, p, masks, cancelled, progress);
             checkCancelled(cancelled);
+
             if (!hasAudio) {
                 copyFile(intermediate, outMp4);
                 report(progress, 100, "Done");
-            } else {
-                File audioSource = audioForMerge != null ? audioForMerge : sourceVideo;
-                mergeTracks(intermediate, audioSource, outMp4, cancelled, progress);
+                return;
             }
+
+            // 1) Remux the source audio unchanged.
+            if (mergeWithAudio(intermediate, sourceVideo, outMp4, cancelled, progress)) {
+                return;
+            }
+
+            // 2) The source track may use a codec MP4 cannot hold directly
+            // (Opus/Vorbis/AMR/...). Decode it and re-encode it as AAC so the
+            // export still has sound.
+            try {
+                if (AudioTranscoder.decodeAudioToWav(sourceVideo, origWav)) {
+                    report(progress, 90, "Re-encoding audio…");
+                    AudioTranscoder.encodeWavToFile(origWav, audioM4a, cancelled);
+                    if (MediaUtil.hasAudioSamples(audioM4a)
+                            && mergeWithAudio(intermediate, audioM4a, outMp4,
+                                              cancelled, progress)) {
+                        return;
+                    }
+                }
+            } catch (Cancelled c) {
+                throw c;
+            } catch (Throwable t) {
+                android.util.Log.w("BlurLiteExport", "Audio re-encode failed", t);
+            }
+
+            // 3) Last resort: keep the rendered video even without sound.
+            android.util.Log.w("BlurLiteExport",
+                    "Audio could not be retained; saving the video without sound");
+            deleteQuiet(outMp4);
+            if (!hasVideoSamples(intermediate)) {
+                throw new IOException("video encode produced no playable video");
+            }
+            copyFile(intermediate, outMp4);
+            report(progress, 100, "Done");
         } finally {
             deleteQuiet(intermediate);
             deleteQuiet(audioM4a);
             deleteQuiet(origWav);
-            deleteQuiet(voicedWav);
             //noinspection ResultOfMethodCallIgnored
             tmpDir.delete();
         }
+    }
+
+    /** Remux the rendered video with {@code audio}. Returns true only when the
+     *  output actually contains audio samples, so the caller can try another
+     *  audio source instead of silently producing a mute video. */
+    private static boolean mergeWithAudio(File video, File audio, File out,
+                                          AtomicBoolean cancelled, Progress progress)
+            throws Cancelled {
+        deleteQuiet(out);
+        try {
+            mergeTracks(video, audio, out, cancelled, progress);
+            if (MediaUtil.hasAudioSamples(out)) {
+                report(progress, 100, "Done");
+                return true;
+            }
+            android.util.Log.w("BlurLiteExport", "Merged output has no audio samples");
+        } catch (Cancelled c) {
+            throw c;
+        } catch (Throwable t) {
+            android.util.Log.w("BlurLiteExport", "Audio merge failed", t);
+        }
+        deleteQuiet(out);
+        return false;
     }
 
     private static void transcodeVideoOnly(File source, File outMp4, Models.Project p,
@@ -125,13 +165,6 @@ public final class VideoExporter {
 
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec decoder = null;
-        ImageReader reader = null;
-        android.os.HandlerThread frameThread = null;
-        // Decoded frames are handed to us on the reader's callback thread, so
-        // collect them in a queue with a bounded wait. This keeps the export
-        // thread from hanging forever if a codec fails to render a frame.
-        final java.util.concurrent.LinkedBlockingQueue<Image> frameQueue =
-                new java.util.concurrent.LinkedBlockingQueue<>(4);
         EncState enc = new EncState();
         try {
             extractor.setDataSource(source.getAbsolutePath());
@@ -150,17 +183,14 @@ public final class VideoExporter {
             extractor.selectTrack(trackIndex);
             String mime = trackFormat.getString(MediaFormat.KEY_MIME);
 
-            reader = ImageReader.newInstance(codedW, codedH, ImageFormat.YUV_420_888, 4);
-            frameThread = new android.os.HandlerThread("blurlite-decoder");
-            frameThread.start();
-            reader.setOnImageAvailableListener(r -> {
-                Image img = null;
-                try { img = r.acquireNextImage(); } catch (Exception ignored) { }
-                if (img == null) return;
-                if (!frameQueue.offer(img)) img.close();
-            }, new android.os.Handler(frameThread.getLooper()));
+            // Decode to byte buffers and read each frame through
+            // getOutputImage(). The previous surface + ImageReader handoff
+            // depended on buffer-size negotiation between the codec and the
+            // reader, which could stall forever or abort natively on some
+            // devices. This path is fully synchronous: one output buffer in,
+            // one Bitmap out, then release.
             decoder = MediaCodec.createDecoderByType(mime);
-            decoder.configure(trackFormat, reader.getSurface(), null, 0);
+            decoder.configure(trackFormat, null, null, 0);
             decoder.start();
 
             enc.codec = createEncoder(outW, outH, enc);
@@ -197,35 +227,16 @@ public final class VideoExporter {
                 if (outIdx >= 0) {
                     boolean eos = (decInfo.flags
                             & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
-                    if (eos) {
-                        decoder.releaseOutputBuffer(outIdx, false);
-                        decoderDone = true;
-                    } else {
-                        // Surface output only becomes available to the
-                        // ImageReader after the buffer is released with
-                        // render=true, so render first and then take the
-                        // image. (Acquiring before the release yields
-                        // nothing, and the encoder would get no frames.)
-                        decoder.releaseOutputBuffer(outIdx, true);
-                        Image image = null;
-                        try {
-                            image = frameQueue.poll(5, java.util.concurrent.TimeUnit.SECONDS);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                        }
-                        if (image != null) {
-                            try {
-                                Bitmap bmp = YuvConvert.imageToBitmap(image);
-                                if (info.rotationDeg != 0) {
-                                    Bitmap rot = MediaUtil.rotate(bmp, info.rotationDeg);
-                                    if (rot != bmp) { bmp.recycle(); bmp = rot; }
-                                }
-                                if (bmp.getWidth() != outW || bmp.getHeight() != outH) {
-                                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, outW, outH, true);
-                                    if (scaled != bmp) { bmp.recycle(); bmp = scaled; }
-                                }
+                    try {
+                        if (!eos) {
+                            // Byte-buffer output: the decoded frame is exposed
+                            // as an Image on this same buffer, so convert it
+                            // before releasing. No Surface/ImageReader handoff,
+                            // which some devices abort natively.
+                            Bitmap bmp = decoderFrameToBitmap(decoder, outIdx,
+                                    info.rotationDeg, outW, outH);
+                            if (bmp != null) {
                                 long ptsMs = decInfo.presentationTimeUs / 1000L;
-                                bmp = Effects.ensureMutable(bmp); // rotated/scaled frames may be immutable
                                 java.util.List<Effects.Region> regions =
                                         Effects.regionsFor(p, ptsMs, -1, scaledMasks);
                                 Effects.apply(bmp, p, regions);
@@ -243,18 +254,23 @@ public final class VideoExporter {
                                 int pct = 15 + (int) (70 * ptsMs / durationMs);
                                 report(progress, Math.min(85, pct),
                                         "Exporting video… " + Math.min(100, ptsMs * 100 / durationMs) + "%");
-                            } finally {
-                                image.close();
                             }
                         }
+                    } finally {
+                        decoder.releaseOutputBuffer(outIdx, false);
                     }
+                    if (eos) decoderDone = true;
                 }
                 drainEncoder(enc, 0);
                 if (decoderDone) {
                     queueEncoderBytes(enc, null, 0, cancelled); // EOS
+                    long deadline = System.currentTimeMillis() + 30_000L;
                     while (!enc.done) {
                         drainEncoder(enc, 10000);
                         checkCancelled(cancelled);
+                        if (System.currentTimeMillis() > deadline) {
+                            throw new IOException("device encoder stalled finishing the video");
+                        }
                     }
                     break;
                 }
@@ -277,19 +293,39 @@ public final class VideoExporter {
                 try { enc.codec.stop(); } catch (Exception ignored) {}
                 try { enc.codec.release(); } catch (Exception ignored) {}
             }
-            if (reader != null) {
-                try { reader.setOnImageAvailableListener(null, null); } catch (Exception ignored) {}
-                try { reader.close(); } catch (Exception ignored) {}
-            }
-            if (frameThread != null) {
-                frameThread.quitSafely();
-            }
-            Image pending;
-            while ((pending = frameQueue.poll()) != null) {
-                try { pending.close(); } catch (Exception ignored) {}
-            }
             extractor.release();
             recycleMasks(scaledMasks, masks);
+        }
+    }
+
+    /** Convert one decoder output buffer to an upright, mutable frame at the
+     *  export size. Returns null when the frame could not be read (a stray
+     *  buffer, a codec that ignores byte-buffer output, ...) so the caller can
+     *  simply skip it and keep going. */
+    private static Bitmap decoderFrameToBitmap(MediaCodec decoder, int outIdx,
+                                               int rotationDeg, int outW, int outH) {
+        Image image = null;
+        try {
+            image = decoder.getOutputImage(outIdx);
+            if (image == null) return null;
+            Bitmap bmp = YuvConvert.imageToBitmap(image);
+            if (bmp == null) return null;
+            if (rotationDeg != 0) {
+                Bitmap rot = MediaUtil.rotate(bmp, rotationDeg);
+                if (rot != bmp) { bmp.recycle(); bmp = rot; }
+            }
+            if (bmp.getWidth() != outW || bmp.getHeight() != outH) {
+                Bitmap scaled = Bitmap.createScaledBitmap(bmp, outW, outH, true);
+                if (scaled != bmp) { bmp.recycle(); bmp = scaled; }
+            }
+            return Effects.ensureMutable(bmp); // scaled frames may be immutable
+        } catch (Throwable t) {
+            android.util.Log.w("BlurLiteExport", "Skipping unreadable decoded frame", t);
+            return null;
+        } finally {
+            if (image != null) {
+                try { image.close(); } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -361,14 +397,23 @@ public final class VideoExporter {
         try {
             MediaCodecInfo.CodecCapabilities caps =
                     encoder.getCodecInfo().getCapabilitiesForType("video/avc");
-            boolean semi = false, planar = false;
+            boolean semi = false, planar = false, flexible = false;
             for (int f : caps.colorFormats) {
                 if (f == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) semi = true;
                 if (f == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) planar = true;
+                if (f == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) flexible = true;
             }
-            if (!semi && planar) {
-                chosen = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
-                enc.semiPlanar = false;
+            if (!semi) {
+                if (planar) {
+                    chosen = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
+                    enc.semiPlanar = false;
+                } else if (flexible) {
+                    // Some encoders only advertise the flexible YUV format;
+                    // feed it an I420 layout rather than an unsupported
+                    // semi-planar constant that would make configure() throw.
+                    chosen = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
+                    enc.semiPlanar = false;
+                }
             }
         } catch (Exception ignored) {
             // Fall back to semi-planar default below.
@@ -414,15 +459,31 @@ public final class VideoExporter {
             muxer.start();
             ByteBuffer buf = ByteBuffer.allocate(4 * 1024 * 1024);
             boolean videoEos = false, audioEos = aTrack < 0;
-            int videoSamples = 0;
+            boolean baseReady = false;
+            long baseUs = 0;
+            long lastVideoUs = -1, lastAudioUs = -1;
+            int videoSamples = 0, audioSamples = 0;
             while (true) {
                 checkCancelled(cancelled);
-                long vTime = videoEos ? -1 : videoEx.getSampleTime();
-                long aTime = audioEos ? -1 : audioEx.getSampleTime();
-                if (vTime < 0 && aTime < 0) break;
-                boolean takeVideo = aTime < 0 || (vTime >= 0 && vTime <= aTime);
+                // AAC encoders introduce priming, so a freshly encoded audio
+                // track can report a NEGATIVE first sample time. Only
+                // readSampleData()<0 means end-of-stream; treating a negative
+                // timestamp as EOS silently dropped the whole voice track.
+                long vTime = videoEos ? Long.MAX_VALUE : videoEx.getSampleTime();
+                long aTime = audioEos ? Long.MAX_VALUE : audioEx.getSampleTime();
+                if (vTime == Long.MAX_VALUE && aTime == Long.MAX_VALUE) break;
+                if (!baseReady) {
+                    baseReady = true;
+                    long min = Long.MAX_VALUE;
+                    if (vTime != Long.MAX_VALUE) min = Math.min(min, vTime);
+                    if (aTime != Long.MAX_VALUE) min = Math.min(min, aTime);
+                    baseUs = min == Long.MAX_VALUE ? 0 : min;
+                }
+                boolean takeVideo = aTime == Long.MAX_VALUE
+                        || (vTime != Long.MAX_VALUE && vTime <= aTime);
                 MediaExtractor ex = takeVideo ? videoEx : audioEx;
                 int track = takeVideo ? muxV : muxA;
+                buf.clear();
                 int size;
                 try {
                     size = ex.readSampleData(buf, 0);
@@ -432,26 +493,42 @@ public final class VideoExporter {
                     buf = ByteBuffer.allocate(buf.capacity() * 2);
                     size = ex.readSampleData(buf, 0);
                 }
-                long time = ex.getSampleTime();
-                if (size < 0 || time < 0) {
+                if (size < 0) {
                     if (takeVideo) videoEos = true; else audioEos = true;
                     continue;
+                }
+                long time = ex.getSampleTime();
+                // Normalize both tracks to a shared zero and make each track's
+                // timestamps strictly increasing. MediaMuxer rejects negative
+                // or decreasing presentation times, which otherwise made the
+                // whole merge fail and the export fall back to mute video.
+                long pts = time - baseUs;
+                if (pts < 0) pts = 0;
+                if (takeVideo) {
+                    if (pts <= lastVideoUs) pts = lastVideoUs + 1;
+                    lastVideoUs = pts;
+                    videoSamples++;
+                } else {
+                    if (pts <= lastAudioUs) pts = lastAudioUs + 1;
+                    lastAudioUs = pts;
+                    audioSamples++;
                 }
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 info.offset = 0;
                 info.size = size;
-                info.presentationTimeUs = time;
+                info.presentationTimeUs = pts;
                 info.flags = ex.getSampleFlags() == MediaExtractor.SAMPLE_FLAG_SYNC
                         ? MediaCodec.BUFFER_FLAG_SYNC_FRAME : 0;
                 muxer.writeSampleData(track, buf, info);
-                if (takeVideo) videoSamples++;
                 ex.advance();
             }
             if (videoSamples == 0) {
                 throw new IOException("video encode produced no frames");
             }
+            if (aTrack >= 0 && audioSamples == 0) {
+                throw new IOException("no audio samples to mux");
+            }
             muxer.stop();
-            report(progress, 100, "Done");
         } finally {
             if (muxer != null) {
                 try { muxer.release(); } catch (Exception ignored) {}
@@ -467,6 +544,22 @@ public final class VideoExporter {
             if (mime != null && mime.startsWith(prefix)) return i;
         }
         return -1;
+    }
+
+    /** True when the file holds at least one readable video sample. */
+    private static boolean hasVideoSamples(File f) {
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            ex.setDataSource(f.getAbsolutePath());
+            int track = findTrack(ex, "video/");
+            if (track < 0) return false;
+            ex.selectTrack(track);
+            return ex.getSampleTime() >= 0;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            ex.release();
+        }
     }
 
     private static Map<Integer, Bitmap> scaleMasks(Map<Integer, Bitmap> masks, int w, int h) {

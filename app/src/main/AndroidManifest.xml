@@ -43,7 +43,8 @@
 
         <activity
             android:name=".ui.ExportActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize" />
 
         <activity
             android:name=".ui.LegalActivity"

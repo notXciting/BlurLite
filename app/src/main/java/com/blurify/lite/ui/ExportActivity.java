@@ -194,6 +194,7 @@ public class ExportActivity extends Activity {
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setProgress(0);
         btnCancel.setText("Cancel");
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         acquireWakeLock();
         new Thread(this::runExport).start();
     }
@@ -221,7 +222,6 @@ public class ExportActivity extends Activity {
                 btnShare.setVisibility(View.VISIBLE);
                 if (!exportedUris.isEmpty()) btnOpen.setVisibility(View.VISIBLE);
                 btnCancel.setText("Done");
-                maybePromptReview();
             });
         } catch (VideoExporter.Cancelled e) {
             ui(() -> {
@@ -235,8 +235,18 @@ public class ExportActivity extends Activity {
                     ? e.getMessage() : e.getClass().getSimpleName();
             ui(() -> {
                 progressBar.setVisibility(View.GONE);
-                tvStatus.setText("Export failed: " + detail + "\nPlease try again.");
                 btnStart.setVisibility(View.VISIBLE);
+                btnCancel.setText("Cancel");
+                tvStatus.setText("Export failed: " + detail + "\nPlease try again.");
+                try {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Export failed")
+                            .setMessage(detail + "\n\nYour original file is untouched.")
+                            .setPositiveButton("OK", null)
+                            .show();
+                } catch (Exception ignored) {
+                    // Activity is going away; the status text is enough.
+                }
             });
         } finally {
             running = false;
@@ -431,24 +441,6 @@ public class ExportActivity extends Activity {
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivity(Intent.createChooser(intent, "Share blurred file"));
-    }
-
-    private void maybePromptReview() {
-        if (prefs.successfulExports() < 3 || prefs.seen("review_prompted_v1")) return;
-        prefs.markSeen("review_prompted_v1");
-        new AlertDialog.Builder(this)
-                .setTitle("Rate BlurLite?")
-                .setMessage("Your blurred exports are staying on this device. Enjoying the app? A rating helps others find it.")
-                .setPositiveButton("Rate app", (d, w) -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW,
-                                Uri.parse("market://details?id=" + getPackageName())));
-                    } catch (Exception e) {
-                        Toast.makeText(this, "Store not available on this device.", Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton("Later", null)
-                .show();
     }
 
     private void acquireWakeLock() {

@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Shared enums + data model for BlurLite. Field names deliberately mirror
- *  the concepts found in the traced app (EffectStyle, MaskShape, VoiceEffect,
+ *  the concepts found in the traced app (EffectStyle, MaskShape,
  *  DetectionKind, FaceTrack/Keyframe, ManualTrack) without copying its code. */
 public final class Models {
     private Models() {}
@@ -18,10 +18,6 @@ public final class Models {
     public enum EffectStyle { GAUSSIAN, PIXELATE, BLACK_WHITE, SOLID, EMOJI }
 
     public enum MaskShape { RECT, OVAL }
-
-    /** Original voice options: Deep, High, Robot(ic), Custom(pitch cents +
-     *  robotic flag). */
-    public enum VoiceEffect { NONE, DEEP, HIGH, ROBOT, CUSTOM }
 
     public static final class Keyframe {
         public long tMs;
@@ -64,14 +60,29 @@ public final class Models {
             return new NfRect(last.rect);
         }
 
+        /** Sampled video tracks only exist around their samples. A single-
+         *  sample detection must not blur that spot for the whole clip, and a
+         *  track must not blink out in the gap between two samples. Manual
+         *  boxes are explicit user intent and stay active for the whole clip. */
+        private static final long VIDEO_SAMPLE_SLACK_MS = 700L;
+
         public boolean isActiveAt(long tMs) {
             if (keyframes.isEmpty()) return false;
-            if (keyframes.size() == 1) return true;
+            boolean sampledVideoTrack = scopeIndex < 0 && kind != Kind.MANUAL;
+            if (keyframes.size() == 1) {
+                if (!sampledVideoTrack) return true;
+                long only = keyframes.get(0).tMs;
+                return tMs >= only - VIDEO_SAMPLE_SLACK_MS
+                        && tMs <= only + VIDEO_SAMPLE_SLACK_MS;
+            }
             // A track exists between its first and last keyframe (inclusive),
             // like the original timeline: outside that span nothing is drawn.
+            // Sampled video tracks get a short tail so the blur does not cut
+            // off just before the last sampled instant / the end of the clip.
             long first = keyframes.get(0).tMs;
             long last = keyframes.get(keyframes.size() - 1).tMs;
-            return tMs >= first && tMs <= last;
+            long end = sampledVideoTrack ? last + VIDEO_SAMPLE_SLACK_MS : last;
+            return tMs >= first && tMs <= end;
         }
 
         public void sortKeyframes() {
@@ -132,11 +143,6 @@ public final class Models {
         public int solidColor = 0xFF000000;     // ARGB
         public String emoji = "\uD83D\uDE00";   // 😀 default emoji
         public boolean keepSelectedSharp = false;
-
-        // Voice (video only, applied to whole video on export)
-        public VoiceEffect voiceEffect = VoiceEffect.NONE;
-        public float voicePitchCents = 0f;      // custom mode, -1200..+1200
-        public boolean voiceRobotic = false;    // custom mode flag
 
         // Last scan settings (scan dialog toggles)
         public boolean scanFaces = true;

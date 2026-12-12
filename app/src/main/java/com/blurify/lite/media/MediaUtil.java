@@ -235,7 +235,33 @@ public final class MediaUtil {
         }
     }
 
-    /** Frame at a timestamp, upright (rotation baked), capped size. */
+    /** True when the file has an audio track holding at least one sample.
+     *  A muxer can create an empty audio track; presence alone is not enough
+     *  to say the exported file actually has sound. */
+    public static boolean hasAudioSamples(File f) {
+        android.media.MediaExtractor ex = new android.media.MediaExtractor();
+        try {
+            ex.setDataSource(f.getAbsolutePath());
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                String mime = ex.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    ex.selectTrack(i);
+                    // getSampleTime() is -1 only when there is no sample. An
+                    // AAC encoder can report a negative first time (priming),
+                    // which is still a real sample.
+                    return ex.getSampleTime() != -1L;
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            ex.release();
+        }
+    }
+
+    /** Frame at a timestamp, upright (rotation baked), capped size.
+     *  Uses the nearest keyframe: fast, but not frame-accurate. */
     public static Bitmap grabFrame(File f, long tMs, int maxDim) {
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
@@ -252,6 +278,79 @@ public final class MediaUtil {
         } catch (Exception e) {
             return null;
         } finally {
+            try { mmr.release(); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Reusable exact-frame reader for one file. Not thread-safe: keep one
+     *  instance per thread. Reusing it avoids re-parsing the container for
+     *  every preview frame. */
+    public static final class VideoFrameGrabber implements AutoCloseable {
+        private final MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+        private final int rotationDeg;
+        private final int codedW, codedH;
+        private boolean closed;
+
+        private VideoFrameGrabber(File f) throws IOException {
+            mmr.setDataSource(f.getAbsolutePath());
+            rotationDeg = parseInt(mmr.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+            codedW = parseInt(mmr.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            codedH = parseInt(mmr.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+        }
+
+        public static VideoFrameGrabber open(File f) {
+            if (f == null || !f.exists()) return null;
+            try {
+                return new VideoFrameGrabber(f);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** Decode the frame at tMs. Falls back to the nearest keyframe only if
+         *  the exact frame cannot be decoded, so the preview never goes blank. */
+        public Bitmap frameAt(long tMs, int maxDim) {
+            if (closed) return null;
+            long tUs = Math.max(0L, tMs) * 1000L;
+            Bitmap bmp = null;
+            try {
+                if (Build.VERSION.SDK_INT >= 27 && codedW > 0 && codedH > 0) {
+                    float s = Math.min(1f, maxDim / (float) Math.max(codedW, codedH));
+                    int dw = Math.max(1, Math.round(codedW * s));
+                    int dh = Math.max(1, Math.round(codedH * s));
+                    bmp = mmr.getScaledFrameAtTime(tUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST, dw, dh);
+                }
+            } catch (Exception ignored) {
+                bmp = null;
+            }
+            if (bmp == null) {
+                try {
+                    bmp = mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST);
+                } catch (Exception ignored) {
+                    bmp = null;
+                }
+            }
+            if (bmp == null) {
+                try {
+                    bmp = mmr.getFrameAtTime(tUs,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                } catch (Exception ignored) {
+                    bmp = null;
+                }
+            }
+            if (bmp == null) return null;
+            bmp = rotate(bmp, rotationDeg);
+            return scaleToFit(bmp, maxDim);
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
             try { mmr.release(); } catch (Exception ignored) {}
         }
     }

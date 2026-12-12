@@ -56,7 +56,9 @@ public final class ProjectStore {
         return new File(dir(p.id), "poster.jpg");
     }
 
-    public void save(Models.Project p) throws IOException, JSONException {
+    /** Synchronized: the editor also writes from a background executor, and an
+     *  export-button save can run on the main thread at the same time. */
+    public synchronized void save(Models.Project p) throws IOException, JSONException {
         p.updatedAtMs = System.currentTimeMillis();
         File f = new File(dir(p.id), "project.json");
         try (FileOutputStream out = new FileOutputStream(f)) {
@@ -170,9 +172,6 @@ public final class ProjectStore {
         o.put("solidColor", p.solidColor);
         o.put("emoji", p.emoji);
         o.put("keepSelectedSharp", p.keepSelectedSharp);
-        o.put("voiceEffect", p.voiceEffect.name());
-        o.put("voicePitchCents", p.voicePitchCents);
-        o.put("voiceRobotic", p.voiceRobotic);
         o.put("scanFaces", p.scanFaces);
         o.put("scanPlates", p.scanPlates);
         o.put("scanPersons", p.scanPersons);
@@ -247,9 +246,6 @@ public final class ProjectStore {
         p.solidColor = o.optInt("solidColor", 0xFF000000);
         p.emoji = o.optString("emoji", p.emoji);
         p.keepSelectedSharp = o.optBoolean("keepSelectedSharp", false);
-        p.voiceEffect = enumOr(Models.VoiceEffect.class, o.optString("voiceEffect"), Models.VoiceEffect.NONE);
-        p.voicePitchCents = (float) o.optDouble("voicePitchCents", 0);
-        p.voiceRobotic = o.optBoolean("voiceRobotic", false);
         p.scanFaces = o.optBoolean("scanFaces", true);
         p.scanPlates = o.optBoolean("scanPlates", true);
         p.scanPersons = o.optBoolean("scanPersons", false);

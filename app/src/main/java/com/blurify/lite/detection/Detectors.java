@@ -77,8 +77,9 @@ public final class Detectors {
                 // Face contour gives the true face oval (incl. chin/jaw); the
                 // bounding box alone often ends at the nose/mouth in group
                 // photos, leaving the mouth unblurred. See contourRect().
-                // A contour-free pass is also run as a catch-all (some marginal
-                // faces are dropped when contours are requested).
+                // Contour mode also limits results to the most prominent face
+                // (ML Kit docs), so it is only requested when additional
+                // contour-free passes can find everybody else.
                 .setContourMode(contours ? FaceDetectorOptions.CONTOUR_MODE_ALL
                         : FaceDetectorOptions.CONTOUR_MODE_NONE)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
@@ -206,8 +207,9 @@ public final class Detectors {
         // 2048px cap saves 2-4 tile runs versus the old 1500/3072 layout,
         // while 0.03 inside a tile finds faces the old 0.05 full-pass
         // threshold missed. Tiles are contour-free (faster; contours only
-        // benefit the single most prominent face per input). Video frames
-        // stay single-pass.
+        // benefit the single most prominent face per input, and requesting
+        // them restricts the result to that one face). Video frames stay
+        // single-pass, so their one pass must also be contour-free.
         double tileTarget = fast ? 1200.0 : 1150.0;
         int maxTiles = fast ? 4 : 6;
         int cols = clampInt((int) Math.ceil(w / tileTarget), 1, 3);
@@ -261,7 +263,14 @@ public final class Detectors {
         int doneWork = 0;
         report(progress, 3);
 
-        List<Det> all = new ArrayList<>(detectFaces(bmp, fast, true,
+        // ML Kit returns only the most prominent face when contour mode is
+        // requested, so a contour pass must never be the only pass. Tiled
+        // scans can still afford contours for that prominent face because
+        // the contour-free tiles find everyone else. Single-pass inputs
+        // (video frames and small photos) must run contour-free, otherwise
+        // Fast mode would report a single face even in a crowded frame.
+        boolean contoursFullPass = tilePass;
+        List<Det> all = new ArrayList<>(detectFaces(bmp, fast, contoursFullPass,
                 fast ? 0.035f : 0.01f, fast ? 0.24f : 0.12f));
         doneWork++;
         report(progress, 3 + 88 * doneWork / totalWork);
