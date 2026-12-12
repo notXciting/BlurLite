@@ -126,6 +126,12 @@ public final class VideoExporter {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec decoder = null;
         ImageReader reader = null;
+        android.os.HandlerThread frameThread = null;
+        // Decoded frames are handed to us on the reader's callback thread, so
+        // collect them in a queue with a bounded wait. This keeps the export
+        // thread from hanging forever if a codec fails to render a frame.
+        final java.util.concurrent.LinkedBlockingQueue<Image> frameQueue =
+                new java.util.concurrent.LinkedBlockingQueue<>(4);
         EncState enc = new EncState();
         try {
             extractor.setDataSource(source.getAbsolutePath());
@@ -145,6 +151,14 @@ public final class VideoExporter {
             String mime = trackFormat.getString(MediaFormat.KEY_MIME);
 
             reader = ImageReader.newInstance(codedW, codedH, ImageFormat.YUV_420_888, 4);
+            frameThread = new android.os.HandlerThread("blurlite-decoder");
+            frameThread.start();
+            reader.setOnImageAvailableListener(r -> {
+                Image img = null;
+                try { img = r.acquireNextImage(); } catch (Exception ignored) { }
+                if (img == null) return;
+                if (!frameQueue.offer(img)) img.close();
+            }, new android.os.Handler(frameThread.getLooper()));
             decoder = MediaCodec.createDecoderByType(mime);
             decoder.configure(trackFormat, reader.getSurface(), null, 0);
             decoder.start();
@@ -158,6 +172,7 @@ public final class VideoExporter {
             long lastPtsUs = -1;
             long durationMs = Math.max(1, info.durationMs);
             byte[] yuv = new byte[outW * outH * 3 / 2];
+            int frameCount = 0;
 
             while (!enc.done) {
                 checkCancelled(cancelled);
@@ -180,52 +195,59 @@ public final class VideoExporter {
                 MediaCodec.BufferInfo decInfo = new MediaCodec.BufferInfo();
                 int outIdx = decoder.dequeueOutputBuffer(decInfo, 10000);
                 if (outIdx >= 0) {
-                    Image image = null;
-                    try {
-                        if ((decInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            decoderDone = true;
-                        }
-                        if (decInfo.size > 0) {
-                            try { image = reader.acquireNextImage(); }
-                            catch (Exception ignored) { image = null; }
-                        }
-                    } catch (Exception ignored) {
-                        image = null;
-                    }
-                    if (image != null) {
+                    boolean eos = (decInfo.flags
+                            & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    if (eos) {
+                        decoder.releaseOutputBuffer(outIdx, false);
+                        decoderDone = true;
+                    } else {
+                        // Surface output only becomes available to the
+                        // ImageReader after the buffer is released with
+                        // render=true, so render first and then take the
+                        // image. (Acquiring before the release yields
+                        // nothing, and the encoder would get no frames.)
+                        decoder.releaseOutputBuffer(outIdx, true);
+                        Image image = null;
                         try {
-                            Bitmap bmp = YuvConvert.imageToBitmap(image);
-                            if (info.rotationDeg != 0) {
-                                Bitmap rot = MediaUtil.rotate(bmp, info.rotationDeg);
-                                if (rot != bmp) { bmp.recycle(); bmp = rot; }
+                            image = frameQueue.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                        }
+                        if (image != null) {
+                            try {
+                                Bitmap bmp = YuvConvert.imageToBitmap(image);
+                                if (info.rotationDeg != 0) {
+                                    Bitmap rot = MediaUtil.rotate(bmp, info.rotationDeg);
+                                    if (rot != bmp) { bmp.recycle(); bmp = rot; }
+                                }
+                                if (bmp.getWidth() != outW || bmp.getHeight() != outH) {
+                                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, outW, outH, true);
+                                    if (scaled != bmp) { bmp.recycle(); bmp = scaled; }
+                                }
+                                long ptsMs = decInfo.presentationTimeUs / 1000L;
+                                bmp = Effects.ensureMutable(bmp); // rotated/scaled frames may be immutable
+                                java.util.List<Effects.Region> regions =
+                                        Effects.regionsFor(p, ptsMs, -1, scaledMasks);
+                                Effects.apply(bmp, p, regions);
+                                if (enc.semiPlanar) {
+                                    YuvConvert.bitmapToNV12(bmp, yuv, outW, outH);
+                                } else {
+                                    YuvConvert.bitmapToYUV420Planar(bmp, yuv, outW, outH);
+                                }
+                                bmp.recycle();
+                                long ptsUs = decInfo.presentationTimeUs;
+                                if (ptsUs <= lastPtsUs) ptsUs = lastPtsUs + 1;
+                                lastPtsUs = ptsUs;
+                                queueEncoderBytes(enc, yuv, ptsUs, cancelled);
+                                frameCount++;
+                                int pct = 15 + (int) (70 * ptsMs / durationMs);
+                                report(progress, Math.min(85, pct),
+                                        "Exporting video… " + Math.min(100, ptsMs * 100 / durationMs) + "%");
+                            } finally {
+                                image.close();
                             }
-                            if (bmp.getWidth() != outW || bmp.getHeight() != outH) {
-                                Bitmap scaled = Bitmap.createScaledBitmap(bmp, outW, outH, true);
-                                if (scaled != bmp) { bmp.recycle(); bmp = scaled; }
-                            }
-                            long ptsMs = decInfo.presentationTimeUs / 1000L;
-                            bmp = Effects.ensureMutable(bmp); // rotated/scaled frames may be immutable
-                            java.util.List<Effects.Region> regions =
-                                    Effects.regionsFor(p, ptsMs, -1, scaledMasks);
-                            Effects.apply(bmp, p, regions);
-                            if (enc.semiPlanar) {
-                                YuvConvert.bitmapToNV12(bmp, yuv, outW, outH);
-                            } else {
-                                YuvConvert.bitmapToYUV420Planar(bmp, yuv, outW, outH);
-                            }
-                            bmp.recycle();
-                            long ptsUs = decInfo.presentationTimeUs;
-                            if (ptsUs <= lastPtsUs) ptsUs = lastPtsUs + 1;
-                            lastPtsUs = ptsUs;
-                            queueEncoderBytes(enc, yuv, ptsUs, cancelled);
-                            int pct = 15 + (int) (70 * ptsMs / durationMs);
-                            report(progress, Math.min(85, pct),
-                                    "Exporting video… " + Math.min(100, ptsMs * 100 / durationMs) + "%");
-                        } finally {
-                            image.close();
                         }
                     }
-                    decoder.releaseOutputBuffer(outIdx, false);
                 }
                 drainEncoder(enc, 0);
                 if (decoderDone) {
@@ -236,6 +258,9 @@ public final class VideoExporter {
                     }
                     break;
                 }
+            }
+            if (frameCount == 0) {
+                throw new IOException("decoder produced no frames");
             }
             if (enc.started) {
                 try { enc.muxer.stop(); } catch (Exception ignored) {}
@@ -253,7 +278,15 @@ public final class VideoExporter {
                 try { enc.codec.release(); } catch (Exception ignored) {}
             }
             if (reader != null) {
+                try { reader.setOnImageAvailableListener(null, null); } catch (Exception ignored) {}
                 try { reader.close(); } catch (Exception ignored) {}
+            }
+            if (frameThread != null) {
+                frameThread.quitSafely();
+            }
+            Image pending;
+            while ((pending = frameQueue.poll()) != null) {
+                try { pending.close(); } catch (Exception ignored) {}
             }
             extractor.release();
             recycleMasks(scaledMasks, masks);
@@ -356,11 +389,20 @@ public final class VideoExporter {
         MediaMuxer muxer = null;
         try {
             videoEx.setDataSource(videoFile.getAbsolutePath());
-            audioEx.setDataSource(audioFile.getAbsolutePath());
             int vTrack = findTrack(videoEx, "video/");
-            int aTrack = findTrack(audioEx, "audio/");
-            if (vTrack < 0) throw new IOException("no video track to merge");
+            if (vTrack < 0) {
+                throw new IOException("video encode produced no video track");
+            }
             videoEx.selectTrack(vTrack);
+            int aTrack = -1;
+            if (audioFile != null && audioFile.exists()) {
+                try {
+                    audioEx.setDataSource(audioFile.getAbsolutePath());
+                    aTrack = findTrack(audioEx, "audio/");
+                } catch (Exception ignored) {
+                    aTrack = -1; // keep the video even if the audio is unreadable
+                }
+            }
             muxer = new MediaMuxer(outMp4.getAbsolutePath(),
                     MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int muxV = muxer.addTrack(videoEx.getTrackFormat(vTrack));
@@ -370,27 +412,45 @@ public final class VideoExporter {
                 muxA = muxer.addTrack(audioEx.getTrackFormat(aTrack));
             }
             muxer.start();
-            ByteBuffer buf = ByteBuffer.allocate(1024 * 1024);
+            ByteBuffer buf = ByteBuffer.allocate(4 * 1024 * 1024);
+            boolean videoEos = false, audioEos = aTrack < 0;
+            int videoSamples = 0;
             while (true) {
                 checkCancelled(cancelled);
-                long vTime = videoEx.getSampleTime();
-                long aTime = aTrack >= 0 ? audioEx.getSampleTime() : -1;
+                long vTime = videoEos ? -1 : videoEx.getSampleTime();
+                long aTime = audioEos ? -1 : audioEx.getSampleTime();
                 if (vTime < 0 && aTime < 0) break;
                 boolean takeVideo = aTime < 0 || (vTime >= 0 && vTime <= aTime);
                 MediaExtractor ex = takeVideo ? videoEx : audioEx;
                 int track = takeVideo ? muxV : muxA;
-                int size = ex.readSampleData(buf, 0);
-                if (size < 0) continue;
+                int size;
+                try {
+                    size = ex.readSampleData(buf, 0);
+                } catch (IllegalArgumentException tooSmall) {
+                    // A sample larger than the staging buffer: grow and retry.
+                    if (buf.capacity() >= 16 * 1024 * 1024) throw tooSmall;
+                    buf = ByteBuffer.allocate(buf.capacity() * 2);
+                    size = ex.readSampleData(buf, 0);
+                }
+                long time = ex.getSampleTime();
+                if (size < 0 || time < 0) {
+                    if (takeVideo) videoEos = true; else audioEos = true;
+                    continue;
+                }
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 info.offset = 0;
                 info.size = size;
-                info.presentationTimeUs = ex.getSampleTime();
+                info.presentationTimeUs = time;
                 info.flags = ex.getSampleFlags() == MediaExtractor.SAMPLE_FLAG_SYNC
                         ? MediaCodec.BUFFER_FLAG_SYNC_FRAME : 0;
                 muxer.writeSampleData(track, buf, info);
+                if (takeVideo) videoSamples++;
                 ex.advance();
             }
-            try { muxer.stop(); } catch (Exception ignored) {}
+            if (videoSamples == 0) {
+                throw new IOException("video encode produced no frames");
+            }
+            muxer.stop();
             report(progress, 100, "Done");
         } finally {
             if (muxer != null) {
