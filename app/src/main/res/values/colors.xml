@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Design tokens (light). Night variants live in values-night/colors.xml.
+         Editor surfaces stay dark in both themes via editor_surface. -->
+    <color name="primary">#047857</color>
+    <color name="primary_pressed">#065F46</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#D1FAE5</color>
+    <color name="on_primary_container">#065F46</color>
+    <color name="secondary_container">#ECFDF5</color>
+    <color name="error">#DC2626</color>
+    <color name="error_container">#FEE2E2</color>
+    <color name="on_error_container">#991B1B</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_variant">#F1F5F9</color>
+    <color name="background">#F8FAFC</color>
+    <color name="on_surface">#0F172A</color>
+    <color name="on_surface_variant">#475569</color>
+    <color name="outline">#CBD5E1</color>
+    <color name="outline_variant">#E2E8F0</color>
+    <color name="editor_surface">#0B1220</color>
+    <color name="editor_on_surface">#F8FAFC</color>
+    <color name="editor_control">#1E293B</color>
+    <color name="editor_control_pressed">#334155</color>
+    <!-- Editor chrome is always dark, so its accent stays mint in both themes. -->
+    <color name="editor_accent">#34D399</color>
+    <color name="ripple">#1A047857</color>
+    <color name="warning_container">#FEF3C7</color>
+    <color name="warning_text">#92400E</color>
+</resources>

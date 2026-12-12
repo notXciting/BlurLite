@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- About-page logo: rounded green tile with a mosaic of hidden pixels. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp"
+    android:height="72dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path
+        android:fillColor="@color/primary"
+        android:pathData="M18,0 L54,0 A18,18 0 0 1 72,18 L72,54 A18,18 0 0 1 54,72 L18,72 A18,18 0 0 1 0,54 L0,18 A18,18 0 0 1 18,0 Z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.95"
+        android:pathData="M18,18 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.72"
+        android:pathData="M31,18 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.52"
+        android:pathData="M44,18 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.72"
+        android:pathData="M18,31 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.42"
+        android:pathData="M31,31 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.86"
+        android:pathData="M44,31 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.52"
+        android:pathData="M18,44 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.86"
+        android:pathData="M31,44 h10 v10 h-10 z" />
+    <path
+        android:fillColor="@color/on_primary"
+        android:fillAlpha="0.64"
+        android:pathData="M44,44 h10 v10 h-10 z" />
+</vector>

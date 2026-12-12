@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BlurLite</string>
+    <string name="tagline">Blur faces and license plates, privately — on your device.</string>
+    <string name="photos">Photos</string>
+    <string name="photos_meta">JPG, PNG &amp; more</string>
+    <string name="video">Video</string>
+    <string name="video_meta">MP4 · up to 10 min</string>
+    <string name="no_projects_title">Nothing here yet</string>
+    <string name="no_projects_body">Your projects will appear here. Import a photo or video above to blur faces and plates.</string>
+    <string name="privacy_never_uploads">Your videos &amp; photos never leave your device. Face and plate detection and exporting all run locally.</string>
+    <string name="select_photos">Select Photos</string>
+    <string name="select_video">Select Video</string>
+    <string name="your_projects">Your projects</string>
+    <string name="no_projects_yet">No projects yet. Pick a photo or a video to get started.</string>
+    <string name="privacy_policy">Privacy Policy</string>
+    <string name="terms_of_use">Terms of Use</string>
+    <string name="delete_my_data">Your data &amp; deletion</string>
+    <string name="about">About</string>
+
+    <string name="privacy_body">BlurLite Privacy Policy (summary)\n\n
+BlurLite processes your photos and videos entirely on your device. Nothing you select — no photo, video, frame, or face data — is ever uploaded to a server. The app requires no account and makes no network connections for your media.\n\n
+What stays on your device:\n• A private copy of each media file you choose to edit, stored in the app\'s own storage.\n• Your edits (blur boxes, styles, settings) saved as a small project file next to that copy.\n• App preferences such as whether you have seen the introduction.\n\n
+Deleting a project removes its copy and its edits from the app. The original file in your gallery is never modified.\n\n
+Exports are saved to your gallery (Pictures/BlurLite or Movies/BlurLite) only when you tap Export.\n\n
+The app contains no ads, no analytics trackers, and no third-party crash reporting. Nothing is transmitted automatically.\n\n
+On-device machine learning models (face detection, text recognition, pose estimation) run locally. Their predictions never leave the device.</string>
+
+    <string name="terms_body">BlurLite Terms of Use (summary)\n\n
+BlurLite is provided "as is" for hiding faces, license plates and other areas in your own photos and videos, entirely on your device.\n\n
+You are responsible for how you use edited media, including complying with laws and the rights of people depicted.\n\n
+Detection is automatic but imperfect: algorithms can miss faces/plates or flag non-faces. Always review the preview before sharing an export.\n\n
+Projects and their media copies live only in app storage on this device. Back up anything important elsewhere; uninstalling the app deletes its private storage.\n\n
+BlurLite is an independent project, not affiliated with any other blurring app.</string>
+
+    <string name="kvkk_body">Your data &amp; deletion\n\n
+BlurLite stores your projects only on this device (app-private storage). We operate no servers and hold no copies of your media or your projects.\n\n
+To erase everything BlurLite stores locally, use "Delete all projects" on the About screen, or uninstall the app — both remove the project copies and edits from this device. Your gallery originals are untouched.\n\n
+Because nothing is uploaded, there is no account data to request or erase on our side.</string>
+</resources>

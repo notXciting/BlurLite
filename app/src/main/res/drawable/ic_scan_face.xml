@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Viewfinder corners around a simple face: scan/face-detection mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4,8.5 L4,5.5 A1.5,1.5 0 0 1 5.5,4 L8.5,4" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M15.5,4 L18.5,4 A1.5,1.5 0 0 1 20,5.5 L20,8.5" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M20,15.5 L20,18.5 A1.5,1.5 0 0 1 18.5,20 L15.5,20" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M8.5,20 L5.5,20 A1.5,1.5 0 0 1 4,18.5 L4,15.5" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,8.4 C10.2,8.4 8.9,9.9 8.9,11.9 C8.9,14.1 10.2,15.6 12,15.6 C13.8,15.6 15.1,14.1 15.1,11.9 C15.1,9.9 13.8,8.4 12,8.4 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M10.5,11.1 m-0.55,0 a0.55,0.55 0 1,0 1.1,0 a0.55,0.55 0 1,0 -1.1,0" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M13.5,11.1 m-0.55,0 a0.55,0.55 0 1,0 1.1,0 a0.55,0.55 0 1,0 -1.1,0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.3"
+        android:strokeLineCap="round"
+        android:pathData="M10.8,13.4 C11.3,13.9 12.7,13.9 13.2,13.4" />
+</vector>

@@ -1,0 +1,28 @@
+# Gradle
+.gradle/
+build/
+app/build/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Build outputs (published as GitHub Release assets instead)
+*.apk
+*.aab
+*.idsig
+*.ap_
+*.dex
+*.class
+*.hprof
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Internal working notes, not part of the published source
+ANALYSIS_REPORT.md
